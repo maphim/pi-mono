@@ -193,12 +193,13 @@ export class ProcessTerminal implements Terminal {
 		this.setupStdinBuffer();
 		process.stdin.on("data", this.stdinDataHandler!);
 
-		// VSCode's xterm.js Kitty protocol handling is broken for IME/dead key
-		// composition. When Kitty is active, dead keys are sent as literals and
-		// the following letter is sent only as a release event (which pi ignores),
-		// breaking accented characters entirely. Fall back to modifyOtherKeys mode 2.
+		// Workaround: skip Kitty protocol in terminals that break
+		// IME/dead key composition when Kitty protocol is active:
+		// - VSCode (xterm.js): sends IME events as separate releases
+		// - Kitty terminal itself: flags 1+2+4 interfere with IME preedit
 		const isVSCode = process.env.TERM_PROGRAM === "vscode";
-		if (isVSCode) {
+		const isKittyTerm = process.env.TERM === "xterm-kitty";
+		if (isVSCode || isKittyTerm) {
 			process.stdout.write("\x1b[>4;2m");
 			this._modifyOtherKeysActive = true;
 			return;
@@ -228,8 +229,12 @@ export class ProcessTerminal implements Terminal {
 			const koffi = cjsRequire("koffi");
 			const k32 = koffi.load("kernel32.dll");
 			const GetStdHandle = k32.func("void* __stdcall GetStdHandle(int)");
-			const GetConsoleMode = k32.func("bool __stdcall GetConsoleMode(void*, _Out_ uint32_t*)");
-			const SetConsoleMode = k32.func("bool __stdcall SetConsoleMode(void*, uint32_t)");
+			const GetConsoleMode = k32.func(
+				"bool __stdcall GetConsoleMode(void*, _Out_ uint32_t*)",
+			);
+			const SetConsoleMode = k32.func(
+				"bool __stdcall SetConsoleMode(void*, uint32_t)",
+			);
 
 			const STD_INPUT_HANDLE = -10;
 			const ENABLE_VIRTUAL_TERMINAL_INPUT = 0x0200;
@@ -272,7 +277,9 @@ export class ProcessTerminal implements Terminal {
 				const timeLeft = endTime - now;
 				if (timeLeft <= 0) break;
 				if (now - lastDataTime >= idleMs) break;
-				await new Promise((resolve) => setTimeout(resolve, Math.min(idleMs, timeLeft)));
+				await new Promise((resolve) =>
+					setTimeout(resolve, Math.min(idleMs, timeLeft)),
+				);
 			}
 		} finally {
 			process.stdin.removeListener("data", onData);
